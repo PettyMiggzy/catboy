@@ -4,6 +4,12 @@
 import { createPublicClient, http, fallback, keccak256, toHex } from "viem";
 import fs from "fs";
 
+// Never let a stray async error kill the bot. Modern Node terminates the
+// process on an unhandled rejection/exception by default — log and keep running
+// (pm2 is still there as a last resort for truly fatal states).
+process.on("unhandledRejection", (e) => console.error("[unhandledRejection]", e?.stack || e?.message || e));
+process.on("uncaughtException", (e) => console.error("[uncaughtException]", e?.stack || e?.message || e));
+
 // ---- env: buybot.env (local, gitignored) OR autocopy/deploy/.env (droplet) OR process.env (pm2) ----
 function loadEnvFile(url) {
   try {
@@ -870,8 +876,10 @@ watchSwaps();
 watchEvmPayments();   // auto-verify RHC trend/verify payments (persisted balance-delta)
 watchSolPayments();   // auto-verify Solana trend/verify payments (persisted balance-delta)
 watchVerified();      // 🛡️ live rug-watch on Verified tokens
-setInterval(sweepOrders, 15 * 60 * 1000);   // reap long-expired pending orders
+// wrap every scheduled async job so a rejection can never bubble up unhandled
+const safe = (fn) => () => { try { const p = fn(); if (p && p.catch) p.catch((e) => console.error(`[${fn.name || "job"} err]`, e?.message || e)); } catch (e) { console.error(`[${fn.name || "job"} err]`, e?.message || e); } };
+setInterval(safe(sweepOrders), 15 * 60 * 1000);   // reap long-expired pending orders
 if ((env.TRENDING_ON ?? "1") !== "0") {
-  postTrending(); setInterval(postTrending, 10 * 60 * 1000);      // volume/paid boards refresh every 10 min
-  setTimeout(postVoteCard, 30 * 1000); setInterval(postVoteCard, 60 * 60 * 1000);  // 🏆 top-voted card once an hour
+  safe(postTrending)(); setInterval(safe(postTrending), 10 * 60 * 1000);      // volume/paid boards refresh every 10 min
+  setTimeout(safe(postVoteCard), 30 * 1000); setInterval(safe(postVoteCard), 60 * 60 * 1000);  // 🏆 top-voted card once an hour
 }
