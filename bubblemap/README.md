@@ -9,7 +9,7 @@ fallback for rate-limit relief and native-funding cluster data.
 ## Quick start
 ```bash
 cp .env.example .env
-node scripts/index-token.mjs 0xCDdB2d9838b7eDab2F04aF4943a6EFE42C2f9F49   # $STAG
+node scripts/index-token.mjs 0xcC142366735c882F7885d3c747db99e45E13E453   # $STAG
 # writes data/stag-graph.json → open public/bubblemap.html
 ```
 

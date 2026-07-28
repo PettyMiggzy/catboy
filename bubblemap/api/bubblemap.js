@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { fetchTransfers, buildGraph } from "../lib/graph.mjs";
 
 export default async function handler(req, res) {
-  const token = (req.query.token || "0xCDdB2d9838b7eDab2F04aF4943a6EFE42C2f9F49").toLowerCase();
+  const token = (req.query.token || "0xcC142366735c882F7885d3c747db99e45E13E453").toLowerCase();
   const live = req.query.live === "1"; // recompute from RPC instead of cache
   try {
     if (!live) {

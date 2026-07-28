@@ -13,7 +13,7 @@ interface IERC721 { function ownerOf(uint256) external view returns (address); }
 
 contract WantedBounty {
     address public owner;
-    IERC20  public immutable STAG;   // 0xCDdB2d9838b7eDab2F04aF4943a6EFE42C2f9F49
+    IERC20  public immutable STAG;   // 0xcC142366735c882F7885d3c747db99e45E13E453
     IERC721 public immutable WANTED;  // the WANTED collection NFT
     bool    public locked;           // once locked, bounties can't change
     uint256 public expiry;           // after this, owner may reclaim unclaimed $STAG

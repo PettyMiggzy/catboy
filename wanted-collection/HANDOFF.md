@@ -52,7 +52,7 @@ tokenId order = the 7 whales (1–7) then the 14 originals (8–21); see `metada
 ## Key infra
 - Robinhood Chain RPC `https://rpc.mainnet.chain.robinhood.com` (needs
   `User-Agent: Mozilla/5.0`). Explorer `robinhoodchain.blockscout.com`.
-- **$STAG** `0xCDdB2d9838b7eDab2F04aF4943a6EFE42C2f9F49` (18 dec, 1B supply).
+- **$STAG** `0xcC142366735c882F7885d3c747db99e45E13E453` (18 dec, 1B supply).
 - **The Hooded 20** NFT `0x4384cB362D908d36266bDF3C31F18DB95EB127dc`.
 - Owner Telegram id `6820752140`, bot `@STAGZBOT`.
 

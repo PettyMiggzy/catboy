@@ -3,7 +3,7 @@
 // and read on-chain $STAG balances. No keys — public reads only.
 
 const RPC = (process.env.RH_RPC || "https://rpc.mainnet.chain.robinhood.com").trim();
-export const STAG_TOKEN = (process.env.STAG_TOKEN || "0xCDdB2d9838b7eDab2F04aF4943a6EFE42C2f9F49").toLowerCase();
+export const STAG_TOKEN = (process.env.STAG_TOKEN || "0xcC142366735c882F7885d3c747db99e45E13E453").toLowerCase();
 export const STAG_DECIMALS = parseInt(process.env.STAG_DECIMALS || "18", 10);
 
 // keccak256("Transfer(address,address,uint256)")
