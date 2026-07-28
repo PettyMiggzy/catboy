@@ -24,6 +24,12 @@ while true; do
     else
       pm2 start autocopy/deploy/ecosystem.config.cjs --only buybot --update-env >/dev/null 2>&1 && echo "[deploy] started buybot @ $REMOTE"
     fi
+    # launchwatch: restart if already running, else start it from the ecosystem
+    if pm2 describe launchwatch >/dev/null 2>&1; then
+      pm2 restart launchwatch --update-env >/dev/null 2>&1 && echo "[deploy] restarted launchwatch @ $REMOTE"
+    else
+      pm2 start autocopy/deploy/ecosystem.config.cjs --only launchwatch --update-env >/dev/null 2>&1 && echo "[deploy] started launchwatch @ $REMOTE"
+    fi
     pm2 save >/dev/null 2>&1 || true
   fi
   sleep "$INTERVAL"
