@@ -206,6 +206,20 @@ async function sendPhotoKeyed(chatId, key, bufFn, caption, replyTo, parseMode = 
   return r;
 }
 
+// ── Ephemeral cards ──────────────────────────────────────────────────────────
+// Trivia fires a lot of images; left up they bury the chat. Reaction cards (hit/miss)
+// self-delete after a short TTL, and a superseded question card is removed the moment
+// the round advances (see the trivia handler). All deletes are best-effort — a bot can
+// remove its own group messages within 48h; if that ever fails we simply leave the card.
+const CARD_TTL_MS = (parseInt(process.env.TRIVIA_CARD_TTL || "20", 10) || 20) * 1000;
+const msgId = (r) => (r && r.result && r.result.message_id) || null;
+const tgDelete = (chatId, messageId) => { if (chatId && messageId) tg("deleteMessage", { chat_id: chatId, message_id: messageId }); };
+function scheduleDelete(chatId, messageId, ms = CARD_TTL_MS) {
+  if (!ms || !chatId || !messageId) return;
+  const t = setTimeout(() => tgDelete(chatId, messageId), ms);
+  if (t && typeof t.unref === "function") t.unref(); // never keep the process alive just to delete a card
+}
+
 // Decoded once - the embedded $STAG character, reused as the welcome image.
 let _welcomeBuf = null;
 const welcomeImg = () => (_welcomeBuf ||= Buffer.from(STAG_WELCOME_B64, "base64"));
@@ -286,6 +300,7 @@ async function ensure(s) {
   await s`CREATE TABLE IF NOT EXISTS stag_trivia_active (chat_id TEXT PRIMARY KEY, qidx INT, answer TEXT, started_at TIMESTAMPTZ DEFAULT now(), miss_shown BOOLEAN NOT NULL DEFAULT false, prev_answer TEXT)`;
   await s`ALTER TABLE stag_trivia_active ADD COLUMN IF NOT EXISTS miss_shown BOOLEAN NOT NULL DEFAULT false`;
   await s`ALTER TABLE stag_trivia_active ADD COLUMN IF NOT EXISTS prev_answer TEXT`;
+  await s`ALTER TABLE stag_trivia_active ADD COLUMN IF NOT EXISTS card_msg_id BIGINT`; // message id of the posted question card, so a superseded one can be deleted
   await s`CREATE TABLE IF NOT EXISTS stag_trivia_score (tid TEXT, uname TEXT, week TEXT, points INT NOT NULL DEFAULT 0, updated_at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY (tid, week))`;
   await s`CREATE TABLE IF NOT EXISTS stag_trivia_paid (week TEXT PRIMARY KEY, at TIMESTAMPTZ DEFAULT now())`;
   await s`CREATE TABLE IF NOT EXISTS stag_trivia_miss (chat_id TEXT, round TIMESTAMPTZ, tid TEXT, at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY (chat_id, round, tid))`;
@@ -379,11 +394,13 @@ function speedTier(ms) {
 }
 async function sendHitCard(chatId, replyTo, zone, caption) {
   const r = await sendPhotoKeyed(chatId, `hit${zone}`, () => readFileSync(`${process.cwd()}/assets/trivia/hit${zone}.jpg`), caption, replyTo);
-  if (!r || r.ok === false) await say(chatId, replyTo, caption);
+  if (!r || r.ok === false) { await say(chatId, replyTo, caption); return; }
+  scheduleDelete(chatId, msgId(r)); // reaction card self-clears so the chat stays clean
 }
 async function sendMissCard(chatId, replyTo, caption) {
   const r = await sendPhotoKeyed(chatId, "miss", () => readFileSync(`${process.cwd()}/assets/trivia/miss.jpg`), caption, replyTo);
-  if (!r || r.ok === false) await say(chatId, replyTo, caption);
+  if (!r || r.ok === false) { await say(chatId, replyTo, caption); return; }
+  scheduleDelete(chatId, msgId(r)); // reaction card self-clears so the chat stays clean
 }
 // Hype commands: send the on-brand $STAG art card with the text as caption; fall back to text.
 async function hypeSend(chatId, replyTo, name, text) {
@@ -393,9 +410,10 @@ async function hypeSend(chatId, replyTo, name, text) {
 async function sendTriviaCard(chatId, replyTo, idx, q) {
   const caption = `🦌 *${q.cat === "STAG" ? "$STAG" : "Crypto"} Trivia* — reply *A / B / C / D*. Answer fast: quicker = closer to bullseye = more points! 🏹`;
   const r = await sendPhotoKeyed(chatId, `t${String(idx + 1).padStart(2, "0")}`, () => readFileSync(`${process.cwd()}/assets/trivia/t${String(idx + 1).padStart(2, "0")}.jpg`), caption, replyTo);
-  if (r && r.ok !== false) return;
+  if (r && r.ok !== false) return msgId(r);
   // text fallback if the card file isn't bundled
   await say(chatId, replyTo, `❓ *${q.q}*\n\nA) ${q.A}\nB) ${q.B}\nC) ${q.C}\nD) ${q.D}\n\n_Reply A/B/C/D — first right wins!_`);
+  return null;
 }
 // Settle EVERY unpaid past week (not just last week) so a quiet stretch never skips a
 // champion. Idempotent: the paid-weeks ledger claims each week exactly once.
@@ -454,7 +472,7 @@ export default async function handler(req, res) {
       try {
         const st = neon(CONN);
         // Only the FIRST correct answer clears the live row (atomic single-winner).
-        const won = await st`DELETE FROM stag_trivia_active WHERE chat_id=${String(msg.chat.id)} AND answer=${ans} RETURNING started_at, qidx`;
+        const won = await st`DELETE FROM stag_trivia_active WHERE chat_id=${String(msg.chat.id)} AND answer=${ans} RETURNING started_at, qidx, card_msg_id`;
         if (won.length) {
           const who = msg.from.username ? "@" + msg.from.username : (msg.from.first_name || "ranger");
           const elapsed = Date.now() - new Date(won[0].started_at).getTime();
@@ -474,8 +492,10 @@ export default async function handler(req, res) {
           // stale double-tap / late answer / webhook retry isn't mis-scored as a miss.
           const nidx = await pickQuestion(st, msg.chat.id);
           const nq = TRIVIA[nidx];
-          await st`INSERT INTO stag_trivia_active (chat_id, qidx, answer, prev_answer) VALUES (${String(msg.chat.id)}, ${nidx}, ${nq.answer}, ${ans}) ON CONFLICT (chat_id) DO UPDATE SET qidx=${nidx}, answer=${nq.answer}, started_at=now(), miss_shown=false, prev_answer=${ans}`;
-          await sendTriviaCard(msg.chat.id, null, nidx, nq);
+          await st`INSERT INTO stag_trivia_active (chat_id, qidx, answer, prev_answer) VALUES (${String(msg.chat.id)}, ${nidx}, ${nq.answer}, ${ans}) ON CONFLICT (chat_id) DO UPDATE SET qidx=${nidx}, answer=${nq.answer}, started_at=now(), miss_shown=false, prev_answer=${ans}, card_msg_id=NULL`;
+          const nmid = await sendTriviaCard(msg.chat.id, null, nidx, nq);
+          if (nmid) { try { await st`UPDATE stag_trivia_active SET card_msg_id=${nmid} WHERE chat_id=${String(msg.chat.id)} AND qidx=${nidx}`; } catch {} }
+          tgDelete(msg.chat.id, won[0].card_msg_id); // remove the question that was just answered — only the live one stays
         } else {
           // Wrong guess while a question is live -> call out each person who misses ONCE per
           // question (one spammer can't flood), and dock a point if they have one to lose.
@@ -1129,14 +1149,16 @@ export default async function handler(req, res) {
     // ---------- trivia game ----------
     if (cmd === "/trivia" || cmd === "/quiz") {
       await settleTriviaWeek(s, chatId);
-      const cur = await s`SELECT started_at FROM stag_trivia_active WHERE chat_id=${String(chatId)}`;
+      const cur = await s`SELECT started_at, card_msg_id FROM stag_trivia_active WHERE chat_id=${String(chatId)}`;
       if (cur.length && (Date.now() - new Date(cur[0].started_at).getTime()) < 20 * 1000) {
         await say(chatId, replyTo, "🏹 A question's already live - answer it (A/B/C/D)! Or wait a moment to skip."); return res.status(200).json({ ok: true });
       }
       const idx = await pickQuestion(s, chatId);
       const q = TRIVIA[idx];
-      await s`INSERT INTO stag_trivia_active (chat_id, qidx, answer, prev_answer) VALUES (${String(chatId)}, ${idx}, ${q.answer}, ${null}) ON CONFLICT (chat_id) DO UPDATE SET qidx=${idx}, answer=${q.answer}, started_at=now(), miss_shown=false, prev_answer=${null}`;
-      await sendTriviaCard(chatId, replyTo, idx, q);
+      await s`INSERT INTO stag_trivia_active (chat_id, qidx, answer, prev_answer) VALUES (${String(chatId)}, ${idx}, ${q.answer}, ${null}) ON CONFLICT (chat_id) DO UPDATE SET qidx=${idx}, answer=${q.answer}, started_at=now(), miss_shown=false, prev_answer=${null}, card_msg_id=NULL`;
+      const tmid = await sendTriviaCard(chatId, replyTo, idx, q);
+      if (tmid) { try { await s`UPDATE stag_trivia_active SET card_msg_id=${tmid} WHERE chat_id=${String(chatId)} AND qidx=${idx}`; } catch {} }
+      if (cur.length && cur[0].card_msg_id) tgDelete(chatId, cur[0].card_msg_id); // clear the previous (skipped/stale) question card
       return res.status(200).json({ ok: true });
     }
     if (cmd === "/triviatop" || cmd === "/tlb" || cmd === "/triviaboard") {
