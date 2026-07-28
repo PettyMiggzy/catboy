@@ -19,7 +19,7 @@ const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
 const ZERO = "0x0000000000000000000000000000000000000000";
 // Whale-buy alerts: watch the $STAG/WETH Uniswap V3 pool Swap events, alert big BUYS to the whale group.
 const WETH = (process.env.RHC_WETH || "0x0bd7d308f8e1639fab988df18a8011f41eacad73").toLowerCase();
-const POOL = (process.env.STAG_POOL || "0x8874bd3c8a9cb1baeee6014bd2d3598d4741e075").toLowerCase();
+const POOL = (process.env.STAG_POOL || "0x201b25906859a5d53fb19aa50974f5e124541d0a").toLowerCase();
 const WHALE_CHAT = (process.env.STAG_WHALE_CHAT || "-1004295600427").trim();
 const WHALE_BUY_MIN = parseFloat(process.env.STAG_WHALE_BUY_MIN || "500000"); // min $STAG bought to alert
 const SWAP = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67";
