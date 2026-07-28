@@ -125,7 +125,7 @@ export default async function handler(req, res) {
     if (whalePrice === null) whalePrice = await stagPriceUsd();
     const usd = whalePrice ? stagBought * whalePrice : 0;
     const bars = "🟢".repeat(Math.max(1, Math.min(48, Math.round(stagBought / WHALE_BUY_MIN))));
-    const msg = `🐋💚 *$STAG WHALE BUY!*\n${bars}\n\n💰 *${fmt(stagBought)} $STAG*${usd ? ` (\\$${fmt(usd)})` : ""}\n💸 for *${ethSpent.toFixed(4)} ETH*\n🏹 Buyer: ${link(buyer)}\n[Chart](https://dexscreener.com/robinhood/${STAG})  ·  [Tx](${EXPLORER}/tx/${lg.transactionHash})`;
+    const msg = `🐋💚 *$STAG WHALE BUY!*\n${bars}\n\n💰 *${fmt(stagBought)} $STAG*${usd ? ` (\\$${fmt(usd)})` : ""}\n💸 for *${ethSpent.toFixed(4)} ETH*\n🏹 Buyer: ${link(buyer)}\n[Buy](https://hoodxchange.com/robinhood/token/${STAG})  ·  [Tx](${EXPLORER}/tx/${lg.transactionHash})`;
     if (await tg(msg, WHALE_CHAT)) { posted++; whales++; } else await s`DELETE FROM stag_chain_seen WHERE id=${key}`;
   }
 

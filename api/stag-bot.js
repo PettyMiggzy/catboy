@@ -85,7 +85,7 @@ const LINKS = {
   site: process.env.STAG_SITE || "https://www.stagwifhood.fun",
   x: process.env.STAG_X || "https://x.com/StagWifHood",
   tg: process.env.STAG_TG || "https://t.me/StagWifHood",
-  chart: "https://dexscreener.com/robinhood/" + STAG_TOKEN,
+  chart: "https://hoodxchange.com/robinhood/token/" + STAG_TOKEN,
 };
 // /raid - post-content generator. Wraps the user's content with random hashtags +
 // a random link so every posted raid looks different (dodges X spam detection).
@@ -357,7 +357,7 @@ async function stagStats() {
     return {
       priceUsd: Number(p.priceUsd), mcap: Number(p.marketCap || p.fdv || 0),
       change24: Number(p.priceChange?.h24 || 0), liq: Number(p.liquidity?.usd || 0),
-      vol24: Number(p.volume?.h24 || 0), url: p.url || ("https://dexscreener.com/robinhood/" + STAG_TOKEN),
+      vol24: Number(p.volume?.h24 || 0), url: p.url || ("https://hoodxchange.com/robinhood/token/" + STAG_TOKEN),
       buys24: Number(p.txns?.h24?.buys || 0), sells24: Number(p.txns?.h24?.sells || 0),
       // ETH/USD derived from the pair: (USD per $STAG) / (WETH per $STAG) = USD per WETH.
       ethUsd: (Number(p.priceUsd) && Number(p.priceNative)) ? Number(p.priceUsd) / Number(p.priceNative) : 0,
