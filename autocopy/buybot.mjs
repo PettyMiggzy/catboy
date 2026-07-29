@@ -34,8 +34,8 @@ const ETHUSD = Number(env.ETHUSD || 1872);
 
 // ---- HoodX products (set real URLs in buybot.env; these are the billboard on every alert) ----
 const HOODX = {
-  pad: env.HOODX_PAD || "https://hoodxchange.fun",
-  bridge: env.HOODX_BRIDGE || "https://hoodxchange.fun/bridge",
+  pad: "https://hoodxchange.com/",
+  bridge: "https://hoodxchange.com/bridge",
   trendingBuy: env.HOODX_TRENDING_BUY || "https://t.me/hoodxchangebot?start=trending",
 };
 // Rotating sponsor slot shown on every buy alert (network-wide ad inventory).
@@ -365,11 +365,11 @@ const trendKb = () => ({ inline_keyboard: [
 const TREND_MEDIA = new URL("./trending_header.mp4", import.meta.url);   // animated branded header (Veo)
 const TRENDMCACHE = new URL("./trending_media_id.txt", import.meta.url);
 let trendFileId = fs.existsSync(TRENDMCACHE) ? fs.readFileSync(TRENDMCACHE, "utf8").trim() : null;
-async function sendTrendingMedia(chat_id, caption) {
-  if (trendFileId) return api("sendVideo", { chat_id, video: trendFileId, caption, parse_mode: "HTML", reply_markup: trendKb() });
-  if (!fs.existsSync(TREND_MEDIA)) return send(chat_id, caption, { reply_markup: trendKb() });
+async function sendTrendingMedia(chat_id, caption, kb = trendKb()) {
+  if (trendFileId) return api("sendVideo", { chat_id, video: trendFileId, caption, parse_mode: "HTML", reply_markup: kb });
+  if (!fs.existsSync(TREND_MEDIA)) return send(chat_id, caption, { reply_markup: kb });
   const form = new FormData();
-  form.append("chat_id", String(chat_id)); form.append("caption", caption); form.append("parse_mode", "HTML"); form.append("reply_markup", JSON.stringify(trendKb()));
+  form.append("chat_id", String(chat_id)); form.append("caption", caption); form.append("parse_mode", "HTML"); form.append("reply_markup", JSON.stringify(kb));
   form.append("supports_streaming", "true");
   form.append("video", new Blob([fs.readFileSync(TREND_MEDIA)], { type: "video/mp4" }), "trend.mp4");
   const r = await fetch(`https://api.telegram.org/bot${BOT}/sendVideo`, { method: "POST", body: form }).then(x => x.json()).catch(e => ({ ok: false, e: e.message }));
@@ -397,7 +397,7 @@ async function postTrending() { await postChainBoard("rhc"); await postChainBoar
 // ---- 🏆 hourly Top-Voted card: community picks, ranked by 24h votes cast from projects' own groups ----
 async function voteRows() {
   const vc = voteCounts();
-  const top = Object.entries(vc).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const top = Object.entries(vc).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const rows = [];
   for (const [ca, n] of top) {
     const r = Object.values(reg).find(x => x.ca === ca);   // registered project (voting happens in its group)
@@ -410,14 +410,19 @@ async function voteRows() {
 }
 function fmtVoteCard(rows) {
   const title = `🏆 <b>HoodX Top Voted — Community Picks</b>`;
-  const foot = `\n\n${ce("vote", "🗳️")} <i>Vote for your project from its own Telegram — just send</i> <code>/vote</code> <i>in the group, or tap</i> ${ce("vote", "🗳️")} <i>on any buy alert. 1 vote / person / 24h.</i>`;
-  if (!rows.length) return `${title}\n\nNo votes yet — send <code>/vote</code> in your project's group to get on the board.${foot}`;
+  const foot = `\n\n${ce("vote", "🗳️")} <i>Vote for your project from its own Telegram — just send</i> <code>/votes</code> <i>in the group, or tap</i> ${ce("vote", "🗳️")} <i>on any buy alert. 1 vote / person / 24h.</i>`;
+  if (!rows.length) return `${title}\n\nNo votes yet — send <code>/votes</code> in your project's group to get on the board.${foot}`;
   const body = rows.map((r, i) => {
     const name = safeUrl(r.dexUrl) ? `<a href="${esc(r.dexUrl)}">${esc(r.sym)}</a>` : `<b>${esc(r.sym)}</b>`;
     const tg = r.group && safeUrl(r.group) ? ` · <a href="${esc(r.group)}">${ce("tg", "💬")}</a>` : "";
     return `${MEDAL[i] || (i + 1) + "."} ${name} — ${ce("vote", "🗳️")} <b>${r.votes}</b> vote${r.votes > 1 ? "s" : ""}${tg}`;
   }).join("\n");
   return `${title}\n\n${body}${foot}`;
+}
+function voteKb(rows) {
+  const kb = rows.map(r => [{ text: `🗳️ Vote ${r.sym}`, callback_data: `vote:${r.ca}` }]);
+  kb.push([{ text: "🔥 Get Trending", url: HOODX.trendingBuy }, { text: "➕ Add Buy Bot", url: "https://t.me/hoodxchangebot?startgroup=true" }]);
+  return { inline_keyboard: kb };
 }
 // re-surface a single fresh card each hour (delete the previous one so the channel stays clean)
 async function postVoteCard() {
@@ -426,7 +431,7 @@ async function postVoteCard() {
     if (!rows.length) return;
     const text = fmtVoteCard(rows);
     if (trendMsg.votes) await api("deleteMessage", { chat_id: TREND_CH, message_id: trendMsg.votes }).catch(() => {});
-    const r = await sendTrendingMedia(TREND_CH, text);
+    const r = await sendTrendingMedia(TREND_CH, text, voteKb(rows));
     if (r.ok && r.result) { trendMsg.votes = r.result.message_id; saveTrend(); }
   } catch {}
 }
@@ -574,7 +579,7 @@ function fmtAlert(c, ev) {
   return [
     `<b>${esc(ticker(c.sym))} Buy!</b>`,
     verifiedNow(c.ca) ? `${ce("shield", "🛡️")} <b>HoodX Verified</b> — LP watched 24/7` : "",
-    c.dexPaid ? `${ce("paid", "🔵")} <b>DEX PAID</b> — ${ce("rocket", "🚀")}${ce("rocket", "🚀")} <b>BULLISH</b> ${ce("rocket", "🚀")}${ce("rocket", "🚀")}` : "",
+    c.dexPaid ? `${ce("paid", "🔵")} <b>DEX PAID</b> — 🟢🟢 <b>BULLISH</b> 🟢🟢` : "",
     bar(ev.usd, c.emoji || BUY_DEFAULT, c.step || 10),
     `${ce("money", "💰")} <b>$${ev.usd.toFixed(0)}</b> (${ev.eth.toFixed(4)} ETH)`,
     `${ce("coin", "🪙")} ${ev.tokens.toLocaleString(undefined, { maximumFractionDigits: 0 })} ${esc(ticker(c.sym))}`,
@@ -762,6 +767,12 @@ async function tgTick() {
       c.links = c.links || {};
       for (const kv of rest.split(/\s+/)) { const [k, v] = kv.split("="); if (["chart", "buy", "x", "tg"].includes(k) && /^https?:\/\//i.test(v || "")) c.links[k] = v; }
       saveReg(); await send(chatId, "🔗 Links updated.");
+    } else if (base === "/setminbuy" || base === "/setmin") {
+      const c = Object.values(reg).find(x => x.chatId === chatId); if (!c) { await send(chatId, "Register first: <code>/register &lt;CA&gt;</code>"); continue; }
+      const amt = after.find(p => /^\d+(\.\d+)?$/.test(p));
+      if (amt === undefined) { await send(chatId, "Usage: <code>/setminbuy 5</code> — hide buys under $5. <code>/setminbuy 0</code> shows all."); continue; }
+      c.minBuy = Math.max(0, Number(amt));
+      saveReg(); await send(chatId, `✅ Min buy alert set to <b>${c.minBuy}</b>. Smaller buys won't be posted.`);
     } else if (base === "/setemoji") {
       const c = Object.values(reg).find(x => x.chatId === chatId); if (!c) { await send(chatId, "Register first: <code>/register &lt;CA&gt;</code>"); continue; }
       const stepArg = after.find(p => /^\d+$/.test(p)); if (stepArg) c.step = Math.max(1, Number(stepArg));
@@ -829,11 +840,11 @@ async function tgTick() {
       } else {
         await send(chatId, "⚡ <b>Boost (admin manual)</b>\n<code>/boost &lt;CA&gt; &lt;hours&gt; [1|3|10]</code>\n\nProjects: use <code>/trend</code> for the paid auto-verified boost.");
       }
-    } else if (base === "/vote") {
+    } else if (base === "/votes") {
       const c = Object.values(reg).find(x => x.chatId === chatId);      // in a project's group → the bot already knows the token
       const argCa = after.find(p => isEvm(p) || isSol(p));
       const vca = c?.ca || (argCa ? (isSol(argCa) ? argCa : argCa.toLowerCase()) : null);
-      if (!vca) { await send(chatId, `🗳️ <b>Vote your project onto HoodX Trending</b>\nAdd @hoodxchangebot to your project's group, then anyone just sends <code>/vote</code> there — the bot knows your token, no CA needed.\n🏆 Top-voted projects get their own card in Trending every hour. 1 vote / person / 24h.`); continue; }
+      if (!vca) { await send(chatId, `🗳️ <b>Vote your project onto HoodX Trending</b>\nAdd @hoodxchangebot to your project's group, then anyone just sends <code>/votes</code> there — the bot knows your token, no CA needed.\n🏆 Top-voted projects get their own card in Trending every hour. 1 vote / person / 24h.`); continue; }
       const uid = String(msg.from?.id || chatId);
       const prev = userVotes[uid];
       let sym = c?.sym; if (!sym) { try { sym = await trendSym(isSol(vca) ? "sol" : "rhc", vca); } catch { sym = vca.slice(0, 8); } }
@@ -841,9 +852,9 @@ async function tgTick() {
       userVotes[uid] = { ca: vca, ts: Date.now() }; saveVotes();
       const n = voteCounts()[vca] || 1;
       await send(chatId, `🗳️ Vote counted for <b>${esc(sym)}</b> — <b>${n}</b> vote${n > 1 ? "s" : ""} in 24h.\n🏆 Top-voted projects get their own card in HoodX Trending every hour.`);
-    } else if (base === "/votes") {
+    } else if (base === "/leaderboard") {
       const top = Object.entries(voteCounts()).sort((a, b) => b[1] - a[1]).slice(0, 10);
-      if (!top.length) { await send(chatId, "No votes yet — <code>/vote &lt;CA&gt;</code> to start."); continue; }
+      if (!top.length) { await send(chatId, "No votes yet — <code>/votes &lt;CA&gt;</code> to start."); continue; }
       const lines = [];
       for (const [ca, n] of top) { let sym = ca.slice(0, 8); try { sym = ticker(await pub.readContract({ address: ca, abi: ERC20, functionName: "symbol" })); } catch {} lines.push(`🗳️ ${esc(sym)} — <b>${n}</b>`); }
       await send(chatId, `<b>🗳️ Vote Leaderboard (24h)</b>\n\n${lines.join("\n")}`);
@@ -866,8 +877,11 @@ api("setMyCommands", { commands: [
   { command: "setmedia", description: "Upload your buy image / gif / video" },
   { command: "setemoji", description: "Set a custom buy emoji" },
   { command: "setlinks", description: "Set chart / buy / X / TG links" },
+  { command: "setminbuy", description: "Hide buys under a $ amount (e.g. 5)" },
   { command: "trend", description: "🔥 Get on HoodX Trending (paid, auto-verified)" },
   { command: "verify", description: "🛡️ HoodX Verified — live 24/7 rug-watch badge" },
+  { command: "votes", description: "🗳️ Vote your project onto HoodX Trending" },
+  { command: "leaderboard", description: "🏆 24h vote leaderboard" },
   { command: "test", description: "Preview a buy alert" },
   { command: "start", description: "Setup instructions" },
 ] });
