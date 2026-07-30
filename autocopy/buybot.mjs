@@ -105,7 +105,7 @@ const EMOJI = loadJSON(new URL("./emoji_ids.json", import.meta.url), {});
 const ce = (name, fallback) => EMOJI[name] ? `<tg-emoji emoji-id="${EMOJI[name]}">${fallback}</tg-emoji>` : fallback;
 const vlen = s => s.replace(/<[^>]+>/g, "").length; // visible length (Telegram's 1024 cap ignores HTML/emoji tags)
 // buy-bar emoji: a project's choice is either a standard emoji (string) or a custom emoji ({ceid, fb}); default is the branded HoodX gem
-const BUY_DEFAULT = EMOJI.buy ? { ceid: EMOJI.buy, fb: "🟢" } : "🟢";
+const BUY_DEFAULT = "🟢"; // plain green circle for the buy-size bar (no gold-coin custom emoji)
 const emojiUnit = e => (e && typeof e === "object" && e.ceid) ? `<tg-emoji emoji-id="${e.ceid}">${esc(e.fb || "🟢")}</tg-emoji>` : String(e || "🟢");
 const ticker = s => "$" + String(s).replace(/^\$+/, "").trim();                                // exactly one leading $
 
@@ -572,7 +572,7 @@ async function watchSolPayments() {
 }
 
 // ---- alert formatting ----
-function bar(usd, e, step) { const custom = e && typeof e === "object" && e.ceid; const n = Math.max(1, Math.min(custom ? 12 : 60, Math.floor(usd / step))); return emojiUnit(e).repeat(n); } // custom emoji are heavier → capped repeat
+function bar(usd, e, step) { const custom = e && typeof e === "object" && e.ceid; const n = Math.max(1, Math.min(custom ? 12 : 15, Math.floor(usd / step))); return emojiUnit(e).repeat(n); } // custom emoji are heavier → capped repeat
 function fmtAlert(c, ev) {
   const links = [];
   if (c.links?.chart) links.push(`<a href="${esc(c.links.chart)}">Chart</a>`);
@@ -582,7 +582,7 @@ function fmtAlert(c, ev) {
   return [
     `<b>${esc(ticker(c.sym))} Buy!</b>`,
     verifiedNow(c.ca) ? `${ce("shield", "🛡️")} <b>HoodX Verified</b> — LP watched 24/7` : "",
-    c.dexPaid ? `${ce("paid", "🔵")} <b>DEX PAID</b> — 🟢🟢 <b>BULLISH</b> 🟢🟢` : "",
+    c.dexPaid ? `${ce("paid", "🔵")} <b>DEX PAID</b> — 🟢` : "",
     bar(ev.usd, c.emoji || BUY_DEFAULT, c.step || 10),
     `${ce("money", "💰")} <b>$${ev.usd.toFixed(0)}</b> (${ev.eth.toFixed(4)} ${c.chain === "sol" ? "SOL" : "ETH"})`,
     `${ce("coin", "🪙")} ${ev.tokens.toLocaleString(undefined, { maximumFractionDigits: 0 })} ${esc(ticker(c.sym))}`,
