@@ -235,6 +235,7 @@ const SOL_RPCS = [...new Set([
   "https://solana-rpc.publicnode.com",
   "https://rpc.ankr.com/solana",
   ...String(env.SOL_RPC_BACKUPS || "").split(",").map(s => s.trim()),
+  env.HELIUS_KEY ? "https://mainnet.helius-rpc.com/?api-key=" + env.HELIUS_KEY : "",
 ].filter(u => /^https?:\/\//i.test(u)))];
 const SOL_RPC = SOL_RPCS[0];
 // POST a JSON-RPC body to each Solana endpoint in order until one answers.
@@ -581,7 +582,7 @@ function fmtAlert(c, ev) {
     verifiedNow(c.ca) ? `${ce("shield", "🛡️")} <b>HoodX Verified</b> — LP watched 24/7` : "",
     c.dexPaid ? `${ce("paid", "🔵")} <b>DEX PAID</b> — 🟢🟢 <b>BULLISH</b> 🟢🟢` : "",
     bar(ev.usd, c.emoji || BUY_DEFAULT, c.step || 10),
-    `${ce("money", "💰")} <b>$${ev.usd.toFixed(0)}</b> (${ev.eth.toFixed(4)} ETH)`,
+    `${ce("money", "💰")} <b>$${ev.usd.toFixed(0)}</b> (${ev.eth.toFixed(4)} ${c.chain === "sol" ? "SOL" : "ETH"})`,
     `${ce("coin", "🪙")} ${ev.tokens.toLocaleString(undefined, { maximumFractionDigits: 0 })} ${esc(ticker(c.sym))}`,
     `${ce("chart", "📊")} MC $${ev.mc.toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
     `${ce("buyer", "👤")} <code>${ev.buyer.slice(0, 6)}…${ev.buyer.slice(-4)}</code>`,
@@ -607,7 +608,7 @@ async function sendDefaultMedia(chat_id, caption, extra) {
 }
 async function postAlert(c, ev) {
   // refresh DEX-paid status in the background (≤ once / 5 min) so the bullish banner stays current
-  if (Date.now() - (c.dexCheckedAt || 0) > 5 * 60e3) {
+  if (c.chain !== "sol" && Date.now() - (c.dexCheckedAt || 0) > 5 * 60e3) {
     c.dexCheckedAt = Date.now();
     dexInfo(c.ca).then(dx => { if (dx && dx.paid !== c.dexPaid) { c.dexPaid = dx.paid; saveReg(); } }).catch(() => {});
   }
@@ -655,6 +656,174 @@ async function watchSwaps() {
   } catch { /* transient RPC hiccup — retry next tick */ }
   setTimeout(watchSwaps, 4000);
 }
+
+// ======================= SOLANA + WIZARD + BURNS (added) =======================
+const WSOL = "So11111111111111111111111111111111111111112";
+const solRpcCall = (method, params) => solRpc({ jsonrpc: "2.0", id: 1, method, params });
+let _solUsd = { v: 0, at: 0 };
+async function solUsd() {
+  if (_solUsd.v && Date.now() - _solUsd.at < 5 * 60e3) return _solUsd.v;
+  try {
+    const j = await fetch("https://api.geckoterminal.com/api/v2/networks/solana/tokens/" + WSOL, { headers: { accept: "application/json" } }).then(r => r.json());
+    const p = Number(j?.data?.attributes?.price_usd || 0);
+    if (p > 0) _solUsd = { v: p, at: Date.now() };
+  } catch {}
+  return _solUsd.v || Number(env.SOL_USD || 150);
+}
+// resolve a Solana mint -> deepest pool + symbol/decimals/whole-supply
+async function resolveSolPool(mint) {
+  try {
+    const j = await fetch("https://api.geckoterminal.com/api/v2/networks/solana/tokens/" + mint + "/pools?page=1", { headers: { accept: "application/json" } }).then(r => r.json());
+    const p = (j.data || [])[0]; if (!p) return null;
+    const a = p.attributes || {};
+    let dec = 9, supply = 0;
+    try { const sup = await solRpcCall("getTokenSupply", [mint]); dec = Number(sup?.result?.value?.decimals ?? 9); supply = Number(sup?.result?.value?.uiAmount || 0); } catch {}
+    return { pool: a.address, sym: ticker((a.name || "?").split(" / ")[0]), dec, supply };
+  } catch { return null; }
+}
+// shared registration (EVM + Solana) used by the wizard and /register
+async function registerToken(chatId, raw) {
+  const arg = (raw || "").trim();
+  if (isSol(arg)) {
+    const rp = await resolveSolPool(arg); if (!rp || !rp.pool) return { error: "❌ No Solana pool found for that mint yet — is it trading on a DEX?" };
+    reg[arg] = { emoji: null, step: 10, minBuy: 0, links: {}, ...(reg[arg] || {}), chatId, ca: arg, chain: "sol", pool: rp.pool, sym: rp.sym, dec: rp.dec, supplyFactor: rp.supply };
+    const c2 = reg[arg]; c2.links = c2.links || {}; if (!c2.links.chart) c2.links.chart = "https://dexscreener.com/solana/" + arg;
+    solLastSig[rp.pool] = undefined; saveReg();
+    return { ok: true, sym: rp.sym, pool: rp.pool, chain: "sol" };
+  }
+  if (isEvm(arg)) {
+    const ca = arg.toLowerCase();
+    const rp = await resolvePool(ca); if (!rp) return { error: "❌ No WETH pool found for that CA on Robinhood Chain." };
+    let wethIsT0, sym = "$TOKEN", dec = 18, supplyFactor = 0;
+    try {
+      wethIsT0 = (await pub.readContract({ address: rp.pool, abi: POOLABI, functionName: "token0" })).toLowerCase() === WETH;
+      try { sym = ticker(await pub.readContract({ address: ca, abi: ERC20, functionName: "symbol" })); } catch {}
+      try { dec = Number(await pub.readContract({ address: ca, abi: ERC20, functionName: "decimals" })); } catch {}
+      const ts = await pub.readContract({ address: ca, abi: ERC20, functionName: "totalSupply" });
+      supplyFactor = Number(ts) / 1e18;
+    } catch { return { error: "❌ Couldn't read token/pool. Is the CA correct?" }; }
+    reg[ca] = { emoji: null, step: 10, minBuy: 0, links: {}, ...(reg[ca] || {}), chatId, ca, chain: "rhc", pool: rp.pool, fee: rp.fee, wethIsT0, sym, dec, supplyFactor };
+    const dx = await dexInfo(ca);
+    if (dx) { const c2 = reg[ca]; c2.links = c2.links || {}; if (!c2.links.chart && dx.dexUrl) c2.links.chart = dx.dexUrl; if (!c2.links.x && dx.x) c2.links.x = dx.x; if (!c2.links.tg && dx.tg) c2.links.tg = dx.tg; c2.dexPaid = dx.paid; }
+    saveReg();
+    return { ok: true, sym, pool: rp.pool, chain: "rhc", dx };
+  }
+  return { error: "❌ That doesn't look like a valid token. Send a Robinhood-Chain <code>0x…</code> address or a Solana mint." };
+}
+// ---- Solana buy watch (free RPC primary, Helius fallback via SOL_RPCS order) ----
+const solSeen = new Set();
+const solLastSig = {};
+async function handleSolTx(c, sig) {
+  const key = "sol:" + sig; if (solSeen.has(key)) return; solSeen.add(key); if (solSeen.size > 8000) solSeen.clear();
+  const tx = (await solRpcCall("getTransaction", [sig, { maxSupportedTransactionVersion: 0, encoding: "jsonParsed" }]))?.result;
+  if (!tx || tx.meta?.err) return;
+  const m = tx.meta;
+  const keys = (tx.transaction.message.accountKeys || []).map(k => (typeof k === "string" ? k : k.pubkey));
+  const byOwner = {};
+  for (const pb of m.postTokenBalances || []) {
+    if (pb.mint !== c.ca) continue;
+    const pre = (m.preTokenBalances || []).find(x => x.accountIndex === pb.accountIndex && x.mint === c.ca);
+    const d = Number(pb.uiTokenAmount?.uiAmount || 0) - Number(pre?.uiTokenAmount?.uiAmount || 0);
+    if (pb.owner) byOwner[pb.owner] = (byOwner[pb.owner] || 0) + d;
+  }
+  let buyer = null, tokens = 0;
+  for (const [owner, d] of Object.entries(byOwner)) if (d > tokens) { tokens = d; buyer = owner; }
+  if (!buyer || tokens <= 0) return;               // sell / non-buy
+  const feePayer = keys[0];
+  const nativeDrop = (o) => { const i = keys.indexOf(o); return (i >= 0 && m.preBalances && m.postBalances) ? Math.max(0, (m.preBalances[i] - m.postBalances[i]) / 1e9) : 0; };
+  const wsolDrop = (o) => { let x = 0; for (const pb of m.postTokenBalances || []) { if (pb.mint !== WSOL || pb.owner !== o) continue; const pre = (m.preTokenBalances || []).find(y => y.accountIndex === pb.accountIndex && y.mint === WSOL); const wd = Number(pre?.uiTokenAmount?.uiAmount || 0) - Number(pb.uiTokenAmount?.uiAmount || 0); if (wd > 0) x += wd; } return x; };
+  let solSpent = Math.max(nativeDrop(buyer) + wsolDrop(buyer), nativeDrop(feePayer) + wsolDrop(feePayer));
+  if (solSpent <= 0) {   // routed swap: SOL/WSOL moved via an intermediate — use total WSOL consumed in the tx
+    let tot = 0;
+    for (const pb of m.postTokenBalances || []) { if (pb.mint !== WSOL) continue; const pre = (m.preTokenBalances || []).find(y => y.accountIndex === pb.accountIndex && y.mint === WSOL); const wd = Number(pre?.uiTokenAmount?.uiAmount || 0) - Number(pb.uiTokenAmount?.uiAmount || 0); if (wd > 0) tot += wd; }
+    solSpent = tot;
+  }
+  if (solSpent <= 0) return;
+  const px = await solUsd(), usd = solSpent * px;
+  if (usd < (c.minBuy || 0)) return;
+  const mc = (tokens > 0 ? usd / tokens : 0) * (c.supplyFactor || 0);
+  await postAlert(c, { eth: solSpent, usd, tokens, mc, buyer });
+}
+async function watchSolSwaps() {
+  try {
+    for (const c of Object.values(reg).filter(x => x.chain === "sol" && x.pool)) {
+      const r = await solRpcCall("getSignaturesForAddress", [c.pool, { limit: 15 }]);
+      const sigs = (r?.result || []).map(s => s.signature); if (!sigs.length) continue;
+      const last = solLastSig[c.pool];
+      let fresh; if (last) { const i = sigs.indexOf(last); fresh = i >= 0 ? sigs.slice(0, i) : sigs; } else fresh = sigs.slice(0, 3);
+      solLastSig[c.pool] = sigs[0];
+      for (const sig of fresh.reverse()) await handleSolTx(c, sig).catch(() => {});
+    }
+  } catch {}
+  setTimeout(watchSolSwaps, Number(env.SOL_POLL_MS || 6000));
+}
+// ---- cheap per-token burn announcer (supply-diff on a slow timer) ----
+const burnState = {};
+async function tokenSupplyWhole(c) {
+  if (c.chain === "sol") { try { const r = await solRpcCall("getTokenSupply", [c.ca]); return Number(r?.result?.value?.uiAmount || 0); } catch { return null; } }
+  try { const ts = await pub.readContract({ address: c.ca, abi: ERC20, functionName: "totalSupply" }); return Number(ts) / 10 ** (c.dec || 18); } catch { return null; }
+}
+async function watchBurns() {
+  try {
+    for (const c of Object.values(reg)) {
+      if (!c.burns) continue;
+      const sup = await tokenSupplyWhole(c); if (sup == null) continue;
+      const prev = burnState[c.ca]; burnState[c.ca] = sup;
+      if (prev != null && sup < prev - 1) {
+        const burned = prev - sup;
+        await send(c.chatId, "🔥🦌 <b>" + esc(ticker(c.sym)) + " BURN!</b>\n🔥 <b>" + Math.round(burned).toLocaleString() + " " + esc(ticker(c.sym)) + "</b> burned — supply now " + Math.round(sup).toLocaleString() + ".");
+      }
+    }
+  } catch {}
+  setTimeout(watchBurns, Number(env.BURN_POLL_MS || 5 * 60e3));
+}
+// ---- seamless setup wizard: CA -> min buy -> media -> done ----
+const setup = new Map();
+function startSetup(chatId, greet) {
+  setup.set(chatId, { step: "ca" });
+  return send(chatId, (greet ? "👋 <b>Thanks for adding the HoodX Buy Bot!</b>\n\n" : "") + "Let's set it up — no commands needed.\n\n<b>Step 1/3:</b> Paste your <b>token contract address</b> (Robinhood-Chain <code>0x…</code> or a Solana mint).");
+}
+async function finishSetup(chatId) {
+  const c = Object.values(reg).find(x => x.chatId === chatId);
+  await send(chatId, "🎉 <b>You're live" + (c ? " — " + esc(ticker(c.sym)) : "") + "!</b> Buys will post right here.\n\nFine-tune anytime:\n• <code>/setemoji 🟢</code> — custom buy emoji\n• <code>/setminbuy 5</code> — change the minimum\n• <code>/setburns on</code> — announce burns\n• <code>/setlinks</code> — chart / X / TG buttons\n• <code>/test</code> — preview an alert");
+}
+async function wizardMessage(chatId, msg) {
+  const st = setup.get(chatId); if (!st) return false;
+  if (st.step === "media") {
+    const up = extractMedia(msg);
+    if (up) { const c = Object.values(reg).find(x => x.chatId === chatId); if (c) { c.media = up; saveReg(); } setup.delete(chatId); await finishSetup(chatId); return true; }
+    if (/^\/(skip|done)\b/i.test((msg.text || "").trim())) { setup.delete(chatId); await finishSetup(chatId); return true; }
+    await send(chatId, "📎 Upload your buy image / GIF / video now, or send /skip to use the default.");
+    return true;
+  }
+  const text = (msg.text || "").trim(); if (!text) return true;
+  if (st.step === "ca") {
+    const token = text.split(/\s+/).find(t => isSol(t) || isEvm(t)) || text;
+    await send(chatId, "🔎 Looking up your token…");
+    const r = await registerToken(chatId, token);
+    if (r.error) { await send(chatId, r.error + "\n\nTry again — paste your contract address."); return true; }
+    st.step = "minbuy";
+    await send(chatId, "✅ Found <b>" + esc(r.sym) + "</b> on <b>" + (r.chain === "sol" ? "Solana" : "Robinhood Chain") + "</b>!\n\n<b>Step 2/3:</b> Minimum <b>buy size in USD</b> to post an alert? Send a number (e.g. <code>5</code>), or <code>0</code> to post every buy.");
+    return true;
+  }
+  if (st.step === "minbuy") {
+    const n = parseFloat(text.replace(/[^0-9.]/g, ""));
+    if (isNaN(n)) { await send(chatId, "Send a number — e.g. <code>5</code> for $5, or <code>0</code> for all buys."); return true; }
+    const c = Object.values(reg).find(x => x.chatId === chatId); if (c) { c.minBuy = Math.max(0, n); saveReg(); }
+    st.step = "media";
+    await send(chatId, "👍 Min buy set to <b>$" + Math.max(0, n) + "</b>.\n\n<b>Step 3/3:</b> Send your <b>buy image / GIF / video</b> now (just upload it), or send /skip for the default.");
+    return true;
+  }
+  return true;
+}
+async function onChatMember(cm) {
+  const st = cm?.new_chat_member?.status, chatId = cm?.chat?.id;
+  if (!chatId) return;
+  if (st === "administrator" || st === "member") {
+    if (!Object.values(reg).find(x => x.chatId === chatId) && !setup.has(chatId)) await startSetup(chatId, true).catch(() => {});
+  }
+}
+// ===================== end SOLANA + WIZARD + BURNS =====================
 
 // ---- telegram command loop ----
 // one-tap vote button on buy alerts → no typing, no re-pasting CA
@@ -705,13 +874,15 @@ async function handleCallback(cq) {
 
 let offset = 0;
 async function tgTick() {
-  const r = await api("getUpdates", { offset, timeout: 25, allowed_updates: ["message", "callback_query"] });
+  const r = await api("getUpdates", { offset, timeout: 25, allowed_updates: ["message", "callback_query", "my_chat_member"] });
   if (!r.ok) { await sleep(3000); return; } // backoff on error
   for (const u of r.result) {
     offset = u.update_id + 1;
     if (u.callback_query) { await handleCallback(u.callback_query).catch(() => {}); continue; }
+    if (u.my_chat_member) { await onChatMember(u.my_chat_member).catch(() => {}); continue; }
     const msg = u.message; if (!msg) continue;
     const chatId = msg.chat.id;
+    if (setup.has(chatId) && await wizardMessage(chatId, msg)) continue;
     // uploaded media → save as this token's buy art (works in DM always; in groups when replying to the bot or with privacy off)
     const up = extractMedia(msg);
     if (up) {
@@ -734,7 +905,8 @@ async function tgTick() {
     if (base === "/start") {
       await send(chatId, "👋 <b>HoodXChange Buy Bot</b>\nAdd me as admin, then:\n<code>/register &lt;CA&gt;</code> — watch your token\n<code>/setmedia</code> — then upload your buy image/gif/video\n<code>/setemoji 🔥</code> — custom buy emoji\n<code>/setlinks chart=.. buy=.. x=.. tg=..</code>\n<code>/scan &lt;CA&gt;</code> — 🛡️ safety check (LP lock, honeypot, liq)\n<code>/chart &lt;CA&gt;</code> — price / MC / liquidity\n<code>/test</code> — preview an alert");
     } else if (base === "/register") {
-      if (!/^0x[0-9a-fA-F]{40}$/.test(arg || "")) { await send(chatId, "Usage: <code>/register 0xYourTokenCA</code>"); continue; }
+      if (isSol((arg || "").trim())) { await send(chatId, "🔎 Looking up your token…"); const r = await registerToken(chatId, (arg || "").trim()); await send(chatId, r.error || ("✅ Watching <b>" + esc(r.sym) + "</b> on <b>Solana</b>\nPool <code>" + r.pool + "</code>\nAdd art with <code>/setmedia</code>, custom emoji <code>/setemoji</code>, preview <code>/test</code>.")); continue; }
+      if (!/^0x[0-9a-fA-F]{40}$/.test(arg || "")) { await send(chatId, "Usage: <code>/register &lt;0x CA or Solana mint&gt;</code>"); continue; }
       const ca = arg.toLowerCase();
       const rp = await resolvePool(ca); if (!rp) { await send(chatId, "❌ No WETH pool found for that CA on Robinhood Chain."); continue; }
       let wethIsT0, sym = "$TOKEN", dec = 18, supplyFactor = 0;
@@ -773,6 +945,13 @@ async function tgTick() {
       if (amt === undefined) { await send(chatId, "Usage: <code>/setminbuy 5</code> — hide buys under $5. <code>/setminbuy 0</code> shows all."); continue; }
       c.minBuy = Math.max(0, Number(amt));
       saveReg(); await send(chatId, `✅ Min buy alert set to <b>${c.minBuy}</b>. Smaller buys won't be posted.`);
+    } else if (base === "/setup") {
+      await startSetup(chatId, false);
+    } else if (base === "/setburns") {
+      const c = Object.values(reg).find(x => x.chatId === chatId); if (!c) { await send(chatId, "Register first: <code>/register &lt;CA&gt;</code>"); continue; }
+      const on = !/\b(off|0|no|stop)\b/i.test(arg || "on");
+      c.burns = on; saveReg(); if (on) burnState[c.ca] = undefined;
+      await send(chatId, on ? "🔥 Burn alerts ON — I'll post when supply drops." : "Burn alerts OFF.");
     } else if (base === "/setemoji") {
       const c = Object.values(reg).find(x => x.chatId === chatId); if (!c) { await send(chatId, "Register first: <code>/register &lt;CA&gt;</code>"); continue; }
       const stepArg = after.find(p => /^\d+$/.test(p)); if (stepArg) c.step = Math.max(1, Number(stepArg));
@@ -871,13 +1050,15 @@ async function tgTick() {
 
 console.log("HoodXChange Buy Bot running (audited). Public-RPC reads + swap polling + @hoodxchangebot.");
 api("setMyCommands", { commands: [
-  { command: "register", description: "Watch your token — add your CA" },
+  { command: "setup", description: "🧙 Guided setup (recommended)" },
+  { command: "register", description: "Watch your token — RHC or Solana" },
   { command: "scan", description: "🛡️ Safety check: LP lock, honeypot, liquidity" },
   { command: "chart", description: "Price / market cap / liquidity" },
   { command: "setmedia", description: "Upload your buy image / gif / video" },
   { command: "setemoji", description: "Set a custom buy emoji" },
   { command: "setlinks", description: "Set chart / buy / X / TG links" },
   { command: "setminbuy", description: "Hide buys under a $ amount (e.g. 5)" },
+  { command: "setburns", description: "🔥 Announce burns for your token" },
   { command: "trend", description: "🔥 Get on HoodX Trending (paid, auto-verified)" },
   { command: "verify", description: "🛡️ HoodX Verified — live 24/7 rug-watch badge" },
   { command: "votes", description: "🗳️ Vote your project onto HoodX Trending" },
@@ -887,6 +1068,8 @@ api("setMyCommands", { commands: [
 ] });
 (async () => { while (true) { await tgTick().catch(() => sleep(2000)); } })();
 watchSwaps();
+watchSolSwaps();   // Solana buy alerts (free RPC -> Helius fallback)
+watchBurns();      // per-token burn announcer (supply-diff)
 watchEvmPayments();   // auto-verify RHC trend/verify payments (persisted balance-delta)
 watchSolPayments();   // auto-verify Solana trend/verify payments (persisted balance-delta)
 watchVerified();      // 🛡️ live rug-watch on Verified tokens
