@@ -241,10 +241,12 @@ const SOL_RPC = SOL_RPCS[0];
 // POST a JSON-RPC body to each Solana endpoint in order until one answers.
 async function solRpc(body) {
   for (const url of SOL_RPCS) {
+    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 12000);
     try {
-      const j = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
+      const j = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ac.signal }).then(r => r.json());
       if (j && !j.error) return j;
-    } catch { /* try next endpoint */ }
+    } catch { /* timeout or error — try next endpoint */ }
+    finally { clearTimeout(t); }
   }
   return null;
 }
@@ -647,7 +649,7 @@ async function watchSwaps() {
     if (!lastWatch) lastWatch = latest;                    // first run: start from "now", don't replay history
     let from = lastWatch + 1;
     if (latest - from > 3000) from = latest - 3000;        // cap catch-up after downtime
-    const pools = [...new Set(Object.values(reg).map(x => x.pool))];
+    const pools = [...new Set(Object.values(reg).filter(x => x.chain !== "sol").map(x => x.pool))]; // EVM pools only — never feed Solana mints to eth_getLogs
     if (pools.length && latest >= from) {
       const logs = await scan.request({ method: "eth_getLogs", params: [{ address: pools, topics: [swapTopic], fromBlock: "0x" + from.toString(16), toBlock: "0x" + latest.toString(16) }] });
       for (const log of logs) await handleSwapLog(log).catch(() => {});
@@ -684,11 +686,12 @@ async function resolveSolPool(mint) {
 // shared registration (EVM + Solana) used by the wizard and /register
 async function registerToken(chatId, raw) {
   const arg = (raw || "").trim();
+  const evict = (keep) => Object.keys(reg).forEach(k => { if (reg[k].chatId === chatId && k !== keep) delete reg[k]; }); // one token per chat
   if (isSol(arg)) {
     const rp = await resolveSolPool(arg); if (!rp || !rp.pool) return { error: "❌ No Solana pool found for that mint yet — is it trading on a DEX?" };
     reg[arg] = { emoji: null, step: 10, minBuy: 0, links: {}, ...(reg[arg] || {}), chatId, ca: arg, chain: "sol", pool: rp.pool, sym: rp.sym, dec: rp.dec, supplyFactor: rp.supply };
     const c2 = reg[arg]; c2.links = c2.links || {}; if (!c2.links.chart) c2.links.chart = "https://dexscreener.com/solana/" + arg;
-    solLastSig[rp.pool] = undefined; saveReg();
+    evict(arg); solArmed.delete(rp.pool); saveReg();
     return { ok: true, sym: rp.sym, pool: rp.pool, chain: "sol" };
   }
   if (isEvm(arg)) {
@@ -702,6 +705,7 @@ async function registerToken(chatId, raw) {
       const ts = await pub.readContract({ address: ca, abi: ERC20, functionName: "totalSupply" });
       supplyFactor = Number(ts) / 1e18;
     } catch { return { error: "❌ Couldn't read token/pool. Is the CA correct?" }; }
+    evict(ca);
     reg[ca] = { emoji: null, step: 10, minBuy: 0, links: {}, ...(reg[ca] || {}), chatId, ca, chain: "rhc", pool: rp.pool, fee: rp.fee, wethIsT0, sym, dec, supplyFactor };
     const dx = await dexInfo(ca);
     if (dx) { const c2 = reg[ca]; c2.links = c2.links || {}; if (!c2.links.chart && dx.dexUrl) c2.links.chart = dx.dexUrl; if (!c2.links.x && dx.x) c2.links.x = dx.x; if (!c2.links.tg && dx.tg) c2.links.tg = dx.tg; c2.dexPaid = dx.paid; }
@@ -712,13 +716,17 @@ async function registerToken(chatId, raw) {
 }
 // ---- Solana buy watch (free RPC primary, Helius fallback via SOL_RPCS order) ----
 const solSeen = new Set();
-const solLastSig = {};
+const solArmed = new Set();
 async function handleSolTx(c, sig) {
-  const key = "sol:" + sig; if (solSeen.has(key)) return; solSeen.add(key); if (solSeen.size > 8000) solSeen.clear();
+  const key = "sol:" + sig; if (solSeen.has(key)) return;
   const tx = (await solRpcCall("getTransaction", [sig, { maxSupportedTransactionVersion: 0, encoding: "jsonParsed" }]))?.result;
-  if (!tx || tx.meta?.err) return;
+  if (!tx) return;                                   // RPC hasn't indexed it yet — retry next poll (do NOT mark seen)
+  solSeen.add(key); if (solSeen.size > 8000) { solSeen.clear(); solArmed.clear(); }
+  if (tx.meta?.err) return;
   const m = tx.meta;
-  const keys = (tx.transaction.message.accountKeys || []).map(k => (typeof k === "string" ? k : k.pubkey));
+  const rawKeys = tx.transaction.message.accountKeys || [];
+  const keys = rawKeys.map(k => (typeof k === "string" ? k : k.pubkey));
+  const signers = new Set(rawKeys.filter(k => k && typeof k === "object" && k.signer).map(k => k.pubkey));
   const byOwner = {};
   for (const pb of m.postTokenBalances || []) {
     if (pb.mint !== c.ca) continue;
@@ -729,8 +737,9 @@ async function handleSolTx(c, sig) {
   let buyer = null, tokens = 0;
   for (const [owner, d] of Object.entries(byOwner)) if (d > tokens) { tokens = d; buyer = owner; }
   if (!buyer || tokens <= 0) return;               // sell / non-buy
+  if (signers.size && !signers.has(buyer)) return; // buyer must be a signing wallet — pool-vault PDAs never sign (blocks false buys on sells/LP-adds)
   const feePayer = keys[0];
-  const nativeDrop = (o) => { const i = keys.indexOf(o); return (i >= 0 && m.preBalances && m.postBalances) ? Math.max(0, (m.preBalances[i] - m.postBalances[i]) / 1e9) : 0; };
+  const nativeDrop = (o) => { const i = keys.indexOf(o); if (i < 0 || !m.preBalances || !m.postBalances) return 0; let d = (m.preBalances[i] - m.postBalances[i]) / 1e9; if (o === feePayer) d -= (m.fee || 0) / 1e9; return Math.max(0, d); };
   const wsolDrop = (o) => { let x = 0; for (const pb of m.postTokenBalances || []) { if (pb.mint !== WSOL || pb.owner !== o) continue; const pre = (m.preTokenBalances || []).find(y => y.accountIndex === pb.accountIndex && y.mint === WSOL); const wd = Number(pre?.uiTokenAmount?.uiAmount || 0) - Number(pb.uiTokenAmount?.uiAmount || 0); if (wd > 0) x += wd; } return x; };
   let solSpent = Math.max(nativeDrop(buyer) + wsolDrop(buyer), nativeDrop(feePayer) + wsolDrop(feePayer));
   if (solSpent <= 0) {   // routed swap: SOL/WSOL moved via an intermediate — use total WSOL consumed in the tx
@@ -749,10 +758,12 @@ async function watchSolSwaps() {
     for (const c of Object.values(reg).filter(x => x.chain === "sol" && x.pool)) {
       const r = await solRpcCall("getSignaturesForAddress", [c.pool, { limit: 15 }]);
       const sigs = (r?.result || []).map(s => s.signature); if (!sigs.length) continue;
-      const last = solLastSig[c.pool];
-      let fresh; if (last) { const i = sigs.indexOf(last); fresh = i >= 0 ? sigs.slice(0, i) : sigs; } else fresh = sigs.slice(0, 3);
-      solLastSig[c.pool] = sigs[0];
-      for (const sig of fresh.reverse()) await handleSolTx(c, sig).catch(() => {});
+      if (!solArmed.has(c.pool)) {                  // first sight (start/register): watermark the window, post NOTHING (no replay)
+        solArmed.add(c.pool);
+        for (const sig of sigs) solSeen.add("sol:" + sig);
+        continue;
+      }
+      for (const sig of sigs.slice().reverse()) await handleSolTx(c, sig).catch(() => {});
     }
   } catch {}
   setTimeout(watchSolSwaps, Number(env.SOL_POLL_MS || 6000));
@@ -760,7 +771,7 @@ async function watchSolSwaps() {
 // ---- cheap per-token burn announcer (supply-diff on a slow timer) ----
 const burnState = {};
 async function tokenSupplyWhole(c) {
-  if (c.chain === "sol") { try { const r = await solRpcCall("getTokenSupply", [c.ca]); return Number(r?.result?.value?.uiAmount || 0); } catch { return null; } }
+  if (c.chain === "sol") { try { const r = await solRpcCall("getTokenSupply", [c.ca]); const v = r?.result?.value?.uiAmount; return v == null ? null : Number(v); } catch { return null; } } // null (not 0) on failure -> no false full-supply burn
   try { const ts = await pub.readContract({ address: c.ca, abi: ERC20, functionName: "totalSupply" }); return Number(ts) / 10 ** (c.dec || 18); } catch { return null; }
 }
 async function watchBurns() {
@@ -769,7 +780,7 @@ async function watchBurns() {
       if (!c.burns) continue;
       const sup = await tokenSupplyWhole(c); if (sup == null) continue;
       const prev = burnState[c.ca]; burnState[c.ca] = sup;
-      if (prev != null && sup < prev - 1) {
+      if (prev != null && sup < prev - 1 && (prev - sup) < prev * 0.5) { // sanity cap: ignore >50% single-tick drops (RPC/node inconsistency)
         const burned = prev - sup;
         await send(c.chatId, "🔥🦌 <b>" + esc(ticker(c.sym)) + " BURN!</b>\n🔥 <b>" + Math.round(burned).toLocaleString() + " " + esc(ticker(c.sym)) + "</b> burned — supply now " + Math.round(sup).toLocaleString() + ".");
       }
@@ -792,13 +803,18 @@ async function wizardMessage(chatId, msg) {
   if (st.step === "media") {
     const up = extractMedia(msg);
     if (up) { const c = Object.values(reg).find(x => x.chatId === chatId); if (c) { c.media = up; saveReg(); } setup.delete(chatId); await finishSetup(chatId); return true; }
-    if (/^\/(skip|done)\b/i.test((msg.text || "").trim())) { setup.delete(chatId); await finishSetup(chatId); return true; }
+    const mt = (msg.text || "").trim();
+    if (/^\/(skip|done)\b/i.test(mt)) { setup.delete(chatId); await finishSetup(chatId); return true; }
+    if (mt.startsWith("/")) { setup.delete(chatId); return false; } // other command cancels & passes through
+    if (mt) return true;                            // ignore chatter during media step
     await send(chatId, "📎 Upload your buy image / GIF / video now, or send /skip to use the default.");
     return true;
   }
+  if ((msg.text || "").trim().startsWith("/")) { setup.delete(chatId); return false; } // commands NEVER swallowed — cancel setup & run
   const text = (msg.text || "").trim(); if (!text) return true;
   if (st.step === "ca") {
-    const token = text.split(/\s+/).find(t => isSol(t) || isEvm(t)) || text;
+    const token = text.split(/\s+/).find(t => isSol(t) || isEvm(t));
+    if (!token) return true;                        // not a CA and not a command → ignore group chatter (no error spam)
     await send(chatId, "🔎 Looking up your token…");
     const r = await registerToken(chatId, token);
     if (r.error) { await send(chatId, r.error + "\n\nTry again — paste your contract address."); return true; }
@@ -808,7 +824,7 @@ async function wizardMessage(chatId, msg) {
   }
   if (st.step === "minbuy") {
     const n = parseFloat(text.replace(/[^0-9.]/g, ""));
-    if (isNaN(n)) { await send(chatId, "Send a number — e.g. <code>5</code> for $5, or <code>0</code> for all buys."); return true; }
+    if (isNaN(n)) return true;                      // ignore non-numeric chatter during minbuy step (no spam)
     const c = Object.values(reg).find(x => x.chatId === chatId); if (c) { c.minBuy = Math.max(0, n); saveReg(); }
     st.step = "media";
     await send(chatId, "👍 Min buy set to <b>$" + Math.max(0, n) + "</b>.\n\n<b>Step 3/3:</b> Send your <b>buy image / GIF / video</b> now (just upload it), or send /skip for the default.");
