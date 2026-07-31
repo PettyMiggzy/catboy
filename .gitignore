@@ -12,3 +12,27 @@ bot-server/.env
 bot-server/*.env
 bot-server/vercel.env
 .env.local
+autocopy/deploy/.env
+
+# throwaway session utilities (live watchers, ad-hoc checks)
+autocopy/_*.mjs
+*.env
+autocopy/registry.json
+autocopy/default_media_id.txt
+autocopy/boosts.json
+autocopy/trend.json
+autocopy/trending_media_id.txt
+autocopy/votes.json
+autocopy/buybot.log
+autocopy/trend_orders.json
+autocopy/verified.json
+autocopy/pay_cursor.json
+autocopy/floor_state_*.json
+autocopy/robin.env
+
+autocopy/.launchwatch.json
+
+# multi-chain buy bot local state
+autocopy/.mbstate.json
+autocopy/.mbstate.json.tmp
+autocopy/multibuybot.env
