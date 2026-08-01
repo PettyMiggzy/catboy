@@ -36,3 +36,5 @@ autocopy/.launchwatch.json
 autocopy/.mbstate.json
 autocopy/.mbstate.json.tmp
 autocopy/multibuybot.env
+autocopy/buywatch.json
+autocopy/buybot.mjs.bak-*
