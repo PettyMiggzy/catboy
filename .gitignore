@@ -38,3 +38,6 @@ autocopy/.mbstate.json.tmp
 autocopy/multibuybot.env
 autocopy/buywatch.json
 autocopy/buybot.mjs.bak-*
+autocopy/kp-autosend.json
+autocopy/kp-autosend.json.tmp
+autocopy/kp-autosend.env
