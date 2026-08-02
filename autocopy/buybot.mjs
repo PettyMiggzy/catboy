@@ -166,25 +166,28 @@ async function supplyReport(c) {
   const [dead, zero, pool, ...lk] = await Promise.all([rd(DEAD), rd(ZERO), c.pool ? rd(c.pool) : 0, ...locked.map(rd)]);
   const lockedSum = lk.reduce((s, v) => s + v, 0);
   const burned = dead + zero;
-  const flt = Math.max(0, ts - burned - pool - lockedSum);
+  const removed = burned + lockedSum;                       // provably NOT for sale (burned + staked/locked)
+  const loose = Math.max(0, ts - removed - pool);           // in wallets — could be sold but isn't offered
   const pctT = (x) => ts > 0 ? (x / ts * 100) : 0;
-  const fp = pctT(flt);
-  const shock = fp < 15 ? "🔴 <b>SUPPLY SHOCK ZONE</b> — float is razor-thin, buys move hard"
-              : fp < 30 ? "🟠 <b>Getting tight</b> — approaching a supply shock"
-              : fp < 50 ? "🟡 Tightening — float shrinking"
-              :           "🟢 Loose — lots of free float still on the market";
+  // supply shock = supply FOR SALE is thin. Buyable-now (pool) + how much is removed from sale.
+  const forSalePct = pctT(pool);                            // what a buyer can actually purchase right now
+  const removedPct = pctT(removed);
+  const shock = removedPct >= 70 || forSalePct < 3 ? "🔴 <b>SUPPLY SHOCK ZONE</b> — very little left to buy, price moves hard"
+              : removedPct >= 50 || forSalePct < 6 ? "🟠 <b>Tight</b> — for-sale supply is thinning fast"
+              : removedPct >= 30 ? "🟡 Tightening — more supply getting locked away"
+              :                    "🟢 Loose — plenty still for sale";
   const f = (n) => n.toLocaleString(undefined, { maximumFractionDigits: 0 });
   return [
-    `📊 <b>${esc(ticker(c.sym))} — Supply / Float</b>`,
+    `📊 <b>${esc(ticker(c.sym))} — Supply For Sale</b>`,
     ``,
-    `Total supply: <b>${f(ts)}</b>`,
-    `🔥 Burned: ${f(burned)} (${pctT(burned).toFixed(2)}%)`,
-    `💧 In LP pool: ${f(pool)} (${pctT(pool).toFixed(2)}%)`,
-    lockedSum > 0 ? `🔒 Locked (staking/team): ${f(lockedSum)} (${pctT(lockedSum).toFixed(2)}%)` : ``,
+    `🛒 <b>Buyable now (in LP): ${f(pool)} (${forSalePct.toFixed(2)}%)</b>`,
+    `🔒 Removed from sale: ${f(removed)} (${removedPct.toFixed(2)}%)`,
+    `   ↳ 🔥 burned ${f(burned)}${lockedSum > 0 ? ` · locked ${f(lockedSum)}` : ``}`,
+    `👛 Loose in wallets: ${f(loose)} (${pctT(loose).toFixed(1)}%)`,
+    `Total supply: ${f(ts)}`,
     ``,
-    `🟢 <b>Free float: ${f(flt)} (${fp.toFixed(1)}%)</b>`,
     shock,
-    locked.length ? `` : `<i>Tip: <code>/setlocked 0xstaking,0xteam</code> to subtract locked wallets for true float.</i>`,
+    locked.length ? `` : `<i>Tip: <code>/setlocked 0xstaking,0xteam,0xdistributor</code> — count staked/team as removed-from-sale.</i>`,
   ].filter(Boolean).join("\n");
 }
 const xferT = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
