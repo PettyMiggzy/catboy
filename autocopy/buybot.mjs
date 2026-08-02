@@ -154,6 +154,39 @@ const SLOT0 = [{ name: "slot0", type: "function", stateMutability: "view", input
 const BAL = [{ name: "balanceOf", type: "function", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] }];
 const OWNEROF = [{ name: "ownerOf", type: "function", stateMutability: "view", inputs: [{ type: "uint256" }], outputs: [{ type: "address" }] }];
 const DEAD = "0x000000000000000000000000000000000000dead";
+
+// Live supply / "shock" readout for a registered EVM token.
+// free float = totalSupply − burned(dead+zero) − LP-in-pool − Σ(locked: staking/team/distributor).
+// The thinner the float, the harder each buy moves price — that's the supply shock.
+async function supplyReport(c) {
+  const div = 10 ** (c.dec || 18);
+  const rd = (addr) => pub.readContract({ address: c.ca, abi: BAL, functionName: "balanceOf", args: [addr] }).then(v => Number(v) / div).catch(() => 0);
+  const ts = Number(await pub.readContract({ address: c.ca, abi: ERC20, functionName: "totalSupply" })) / div;
+  const locked = Array.isArray(c.locked) ? c.locked : [];
+  const [dead, zero, pool, ...lk] = await Promise.all([rd(DEAD), rd(ZERO), c.pool ? rd(c.pool) : 0, ...locked.map(rd)]);
+  const lockedSum = lk.reduce((s, v) => s + v, 0);
+  const burned = dead + zero;
+  const flt = Math.max(0, ts - burned - pool - lockedSum);
+  const pctT = (x) => ts > 0 ? (x / ts * 100) : 0;
+  const fp = pctT(flt);
+  const shock = fp < 15 ? "🔴 <b>SUPPLY SHOCK ZONE</b> — float is razor-thin, buys move hard"
+              : fp < 30 ? "🟠 <b>Getting tight</b> — approaching a supply shock"
+              : fp < 50 ? "🟡 Tightening — float shrinking"
+              :           "🟢 Loose — lots of free float still on the market";
+  const f = (n) => n.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  return [
+    `📊 <b>${esc(ticker(c.sym))} — Supply / Float</b>`,
+    ``,
+    `Total supply: <b>${f(ts)}</b>`,
+    `🔥 Burned: ${f(burned)} (${pctT(burned).toFixed(2)}%)`,
+    `💧 In LP pool: ${f(pool)} (${pctT(pool).toFixed(2)}%)`,
+    lockedSum > 0 ? `🔒 Locked (staking/team): ${f(lockedSum)} (${pctT(lockedSum).toFixed(2)}%)` : ``,
+    ``,
+    `🟢 <b>Free float: ${f(flt)} (${fp.toFixed(1)}%)</b>`,
+    shock,
+    locked.length ? `` : `<i>Tip: <code>/setlocked 0xstaking,0xteam</code> to subtract locked wallets for true float.</i>`,
+  ].filter(Boolean).join("\n");
+}
 const xferT = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const mintT = keccak256(toHex("Mint(address,address,int24,int24,uint128,uint256,uint256)"));
 async function stats(ca) {
@@ -935,7 +968,7 @@ async function tgTick() {
     console.log(`[cmd] ${base} from chat ${chatId} (${msg.chat.type})`);
     try {
     if (base === "/start") {
-      await send(chatId, "👋 <b>HoodXChange Buy Bot</b>\nAdd me as admin, then:\n<code>/register &lt;CA&gt;</code> — watch your token\n<code>/setmedia</code> — then upload your buy image/gif/video\n<code>/setemoji 🔥</code> — custom buy emoji\n<code>/setlinks chart=.. buy=.. x=.. tg=..</code>\n<code>/scan &lt;CA&gt;</code> — 🛡️ safety check (LP lock, honeypot, liq)\n<code>/chart &lt;CA&gt;</code> — price / MC / liquidity\n<code>/test</code> — preview an alert");
+      await send(chatId, "👋 <b>HoodXChange Buy Bot</b>\nAdd me as admin, then:\n<code>/register &lt;CA&gt;</code> — watch your token\n<code>/setmedia</code> — then upload your buy image/gif/video\n<code>/setemoji 🔥</code> — custom buy emoji\n<code>/setlinks chart=.. buy=.. x=.. tg=..</code>\n<code>/scan &lt;CA&gt;</code> — 🛡️ safety check (LP lock, honeypot, liq)\n<code>/chart &lt;CA&gt;</code> — price / MC / liquidity\n<code>/supply</code> — 📊 float &amp; supply-shock readout\n<code>/test</code> — preview an alert");
     } else if (base === "/register") {
       if (isSol((arg || "").trim())) { await send(chatId, "🔎 Looking up your token…"); const r = await registerToken(chatId, (arg || "").trim()); await send(chatId, r.error || ("✅ Watching <b>" + esc(r.sym) + "</b> on <b>Solana</b>\nPool <code>" + r.pool + "</code>\nAdd art with <code>/setmedia</code>, custom emoji <code>/setemoji</code>, preview <code>/test</code>.")); continue; }
       if (!/^0x[0-9a-fA-F]{40}$/.test(arg || "")) { await send(chatId, "Usage: <code>/register &lt;0x CA or Solana mint&gt;</code>"); continue; }
@@ -977,6 +1010,17 @@ async function tgTick() {
       if (amt === undefined) { await send(chatId, "Usage: <code>/setminbuy 5</code> — hide buys under $5. <code>/setminbuy 0</code> shows all."); continue; }
       c.minBuy = Math.max(0, Number(amt));
       saveReg(); await send(chatId, `✅ Min buy alert set to <b>${c.minBuy}</b>. Smaller buys won't be posted.`);
+    } else if (base === "/supply" || base === "/float" || base === "/shock") {
+      const c = Object.values(reg).find(x => x.chatId === chatId); if (!c) { await send(chatId, "Register first: <code>/register &lt;CA&gt;</code>"); continue; }
+      if (c.chain === "sol") { await send(chatId, "Supply/float readout is EVM (Robinhood Chain) only for now."); continue; }
+      try { await send(chatId, await supplyReport(c)); } catch { await send(chatId, "Couldn't read supply right now — try again in a sec."); }
+    } else if (base === "/setlocked") {
+      const c = Object.values(reg).find(x => x.chatId === chatId); if (!c) { await send(chatId, "Register first: <code>/register &lt;CA&gt;</code>"); continue; }
+      const addrs = (arg || "").split(/[,\s]+/).map(s => s.trim().toLowerCase()).filter(a => /^0x[0-9a-fA-F]{40}$/.test(a));
+      c.locked = addrs; saveReg();
+      await send(chatId, addrs.length
+        ? `🔒 Locked wallets set (${addrs.length}) — excluded from free float. Check with <code>/supply</code>.`
+        : "Cleared locked wallets. Usage: <code>/setlocked 0xstaking,0xteam,0xdistributor</code>");
     } else if (base === "/setup") {
       await startSetup(chatId, false);
     } else if (base === "/setburns") {
@@ -1091,6 +1135,7 @@ api("setMyCommands", { commands: [
   { command: "setlinks", description: "Set chart / buy / X / TG links" },
   { command: "setminbuy", description: "Hide buys under a $ amount (e.g. 5)" },
   { command: "setburns", description: "🔥 Announce burns for your token" },
+  { command: "supply", description: "📊 Float & supply-shock readout" },
   { command: "trend", description: "🔥 Get on HoodX Trending (paid, auto-verified)" },
   { command: "verify", description: "🛡️ HoodX Verified — live 24/7 rug-watch badge" },
   { command: "votes", description: "🗳️ Vote your project onto HoodX Trending" },
